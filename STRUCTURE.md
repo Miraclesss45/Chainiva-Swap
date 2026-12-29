@@ -1,173 +1,115 @@
-# Chainiva Swap - Project Structure
+# Chainiva Swap — Project Structure
 
-## 📁 Directory Overview
+Single-page Base token explorer and swap app. The browser talks only to
+same-origin `/api/*` routes; provider API keys stay on the server.
 
 ```
 Chainiva-Swap/
-├── public/                 # Static assets served publicly
+├── server/
+│   ├── api.js               # Shared /api request handlers (proxy + caching)
+│   └── index.js             # Production server: dist/ static files + /api
 ├── src/
-│   ├── components/         # Reusable React components
-│   ├── abis/              # Smart contract ABI files (Ethereum ABIs for contract interaction)
-│   ├── assets/            # Images, icons, and other media assets
-│   ├── imgs/              # Image resources
-│   ├── App.jsx            # Main application component
-│   ├── App.css            # Application-level styles
-│   ├── main.jsx           # React entry point
-│   └── index.css          # Global styles
-├── index.html             # HTML entry point
-├── package.json           # Project dependencies and scripts
-├── package-lock.json      # Locked dependency versions
-├── vite.config.js         # Vite bundler configuration
-├── eslint.config.js       # ESLint code quality rules
-├── .env                   # Environment variables (API keys, RPC endpoints)
-└── .gitignore            # Git ignore rules
+│   ├── abis/
+│   │   └── ERC20.json       # Minimal ERC-20 ABI (allowance, approve)
+│   ├── components/
+│   │   ├── swap/            # Swap subcomponents and price-impact helper
+│   │   ├── ui/Modal.jsx     # Accessible modal shell + header
+│   │   ├── Balance.jsx      # Compact ETH balance chip (standalone)
+│   │   ├── ConfigError.jsx  # Missing client env screen
+│   │   ├── ErrorBoundary.jsx
+│   │   ├── Logo.jsx
+│   │   ├── Swap.jsx         # Swap form, quotes, approvals, execution
+│   │   ├── TokenInfo.jsx    # Token market data card + loading skeleton
+│   │   └── WalletConnect.jsx
+│   ├── config/
+│   │   ├── chain.js         # Base metadata, 1inch constants, explorer URLs
+│   │   ├── constants.js     # Timings, slippage, impact, gas limits
+│   │   └── env.js           # Public Vite env parsing and validation
+│   ├── hooks/
+│   │   ├── useEthPrice.js       # Shared ETH/USD React Query
+│   │   ├── useMarketTokens.js   # Curated-token DexScreener snapshot
+│   │   ├── useTokenData.js      # Token lookup React Query
+│   │   └── useTrendingTokens.js # Paginated trending Base tokens
+│   ├── lib/
+│   │   ├── clusters.js      # Threshold-based live market cluster definitions
+│   │   ├── errors.js        # Error codes, AppError, user-facing copy
+│   │   ├── format.js        # Decimal/supply/display formatters and parsers
+│   │   ├── oneinch.js       # Quote/swap requests + tx validation
+│   │   ├── tokenApi.js      # /api/token, /api/market, /api/trending, /api/eth-price clients
+│   │   └── tokenRows.js     # Shared merge of curated + DexScreener + GeckoTerminal rows
+│   ├── App.jsx              # Workspace: explorer, swap, token details
+│   ├── main.jsx             # Root render, providers, env validation
+│   └── index.css            # Tailwind v4 theme tokens and base styles
+├── public/favicon.svg
+├── index.html               # App shell, fonts, metadata
+├── vite.config.js           # React + Tailwind plugins + dev /api middleware
+├── eslint.config.js
+├── package.json
+├── .env.example             # Documented env keys (copy to .env)
+└── STRUCTURE.md
 ```
 
-## 🧩 Core Components
+## Request flow
 
-### `src/components/`
+- `src/lib/tokenApi.js` calls `/api/token?address=…`, `/api/market?addresses=…`,
+  `/api/trending?page=…`, and `/api/eth-price`.
+- `src/lib/oneinch.js` calls `/api/1inch/swap/v6.0/8453/...`.
+- `server/api.js` combines up to three sources for `/api/token`: Moralis
+  (metadata/price), DexScreener (pair market data, logo, and price-change
+  windows), and Base RPC via `VITE_ALCHEMY_KEY` or the public Base endpoint
+  (on-chain `name`, `symbol`, `decimals`, `totalSupply`). If Moralis is
+  unavailable or omits fields, the remaining sources still populate the token
+  profile; values absent everywhere stay `null` and render as “—”.
+- `/api/market` uses DexScreener's multi-token endpoint for the ticker and
+  directory, including all price-change intervals and token-specific logos.
+- `/api/trending?page=N` (pages 1–5) uses GeckoTerminal's Base trending pools
+  so the directory can show additional Base tokens beyond the curated list.
+  Curated tokens keep their curated category and verified mark; trending-only
+  tokens are labelled `TRENDING` and `Unverified`. They are staged and swapped
+  through the same terminal with a fresh 1inch quote.
+- The `#/clusters` view computes live market clusters (gainers, losers, deep
+  liquidity, fast movers, trending, curated) from the same cached feeds via
+  `src/lib/clusters.js` and `src/lib/tokenRows.js` — no extra upstream calls,
+  no fabricated values. Snapshots refresh every 30–60s (near real-time, not a
+  streaming price feed) with an "Updated Xs ago" label and manual refresh.
+- CoinGecko supplies the ETH/USD price; `ONEINCH_API_KEY` is attached only on
+  the server for 1inch requests. Responses are cached briefly in memory.
+- In development/preview, `vite.config.js` mounts `handleApi` as middleware;
+  in production, `server/index.js` serves the same routes alongside `dist/`.
 
-- **WalletConnect.jsx** (4.1 KB)
-  - Handles Ethereum wallet connection (MetaMask, WalletConnect, etc.)
-  - Manages user authentication and account selection
-  - Built with wagmi and ConnectKit libraries
+## Swap safety checks
 
-- **Balance.jsx** (2.3 KB)
-  - Displays user's token balances
-  - Fetches and updates balance information from blockchain
-  - Shows current holdings of supported tokens
+Swap execution in `src/components/Swap.jsx`:
 
-- **Swap.jsx** (69.2 KB) - Core Feature
-  - Main swap/trading component
-  - Handles token pair selection and amounts
-  - Integrates with Base DEX protocols
-  - Manages swap execution and transaction confirmation
-  - Price quotes and slippage calculations
-  - Most complex component - contains primary DEX logic
+1. Re-checks connection, Base network, amount, and balances.
+2. Requests fresh executable calldata from 1inch with a deadline.
+3. Validates the returned target is the allowlisted router and that
+   `tx.value` matches the ETH being spent (`assertSafeSwapTransaction`).
+4. Approves the returned router only when the token allowance is insufficient.
+5. Simulates the call with `eth_call` before prompting the wallet.
+6. Sends the transaction, waits for the receipt, and records it in local
+   swap history.
 
-- **TokenInfo.jsx** (16.7 KB)
-  - Displays detailed token information
-  - Shows token metadata (contract address, decimals, etc.)
-  - Fetches token prices and market data
-  - Displays token supply and holder information
+## Configuration (.env)
 
-- **ErrorBoundary.jsx** (3.2 KB)
-  - React error boundary for graceful error handling
-  - Catches and displays errors in the component tree
-  - Provides fallback UI when errors occur
-  - Prevents app crashes from propagating
+Client values (bundled into the browser; only public identifiers):
 
-### `src/App.jsx` (33.4 KB)
-- Main application container component
-- Routes between different features (Swap, TokenInfo, Balance)
-- Manages global state and context
-- Handles wallet connection state
+- `VITE_ALCHEMY_KEY` — Alchemy Base RPC key
+- `VITE_WC_PROJECT_ID` — WalletConnect / Reown project id
 
-## 📦 Key Dependencies
+Server values (never prefix with `VITE_`):
 
-### Frontend Framework & Build Tools
-- **react** (18.2.0) - UI library
-- **react-dom** (18.2.0) - DOM rendering
-- **vite** (7.2.2) - Fast build tool and dev server
-- **@vitejs/plugin-react** (5.1.0) - React plugin for Vite
+- `MORALIS_API_KEY` — token metadata/market data
+- `ONEINCH_API_KEY` — 1inch quotes and swap calldata
+- `PORT` — production server port (default `8787`)
 
-### Blockchain & Web3
-- **ethers** (6.15.0) - Ethereum JavaScript library
-- **wagmi** (2.19.4) - React hooks for Ethereum
-- **@wagmi/core** (2.22.1) - Core wagmi library
-- **connectkit** (1.9.1) - Wallet connection UI toolkit
-- **axios** (1.13.2) - HTTP client for API calls
+Copy `.env.example` to `.env` and fill these in. The app shows a configuration
+screen instead of crashing when required client values are missing.
 
-### Styling & UI
-- **tailwindcss** (4.1.17) - Utility-first CSS framework
-- **@tailwindcss/vite** (4.1.17) - Tailwind CSS Vite plugin
-- **react-icons** (5.5.0) - Icon library
+## Scripts
 
-### State Management & Data
-- **@tanstack/react-query** (5.90.10) - Server state management
-
-### Development & Linting
-- **eslint** (9.39.1) - Code quality tool
-- **@eslint/js** (9.39.1) - ESLint JavaScript rules
-- **@types/react** (19.2.2) - React TypeScript definitions
-- **globals** (16.5.0) - Global variable definitions
-
-## 🔄 Component Hierarchy
-
-```
-App.jsx
-├── WalletConnect (Wallet Integration)
-├── Balance (Display Holdings)
-├── Swap (Token Trading)
-│   └── Price calculations
-│   └── Transaction management
-│   └── Slippage handling
-└── TokenInfo (Token Details)
-    └── Market data
-    └── Token metadata
-    └── Holder information
-```
-
-## 🚀 Getting Started
-
-### Installation
-```bash
-npm install
-```
-
-### Development
-```bash
-npm run dev
-```
-
-### Build for Production
-```bash
-npm run build
-```
-
-### Preview Build
-```bash
-npm run preview
-```
-
-### Linting
-```bash
-npm run lint
-```
-
-## ⚙️ Configuration Files
-
-- **vite.config.js** - Build and dev server configuration
-- **eslint.config.js** - Code quality and style rules
-- **.env** - Environment variables (RPC endpoints, API keys)
-- **tailwind.config.js** - Tailwind CSS customization (if exists)
-
-## 🔗 Smart Contract Interaction
-
-The `src/abis/` directory contains Ethereum ABI files necessary for:
-- Token contract interaction
-- DEX router contracts
-- Liquidity pool contracts
-- Balance and approval queries
-
-## 🎨 Styling Approach
-
-- **Tailwind CSS** for utility-first styling
-- **App.css** for component-specific styles
-- **index.css** for global styles
-- Responsive design for desktop and mobile
-
-## 📡 API & External Services
-
-- **Ethers.js** for blockchain RPC calls
-- **Axios** for external API requests (token data, prices)
-- **Wagmi** hooks for wallet state management
-- **React Query** for server state and data caching
-
-## 🌐 Environment Variables (.env)
-
-Expected variables:
-- RPC endpoints for Base network
-- API keys for data providers
-- Contract addresses for tokens and DEX routers
-- Wallet connection parameters
+- `npm run dev` — Vite dev server with the `/api` middleware
+- `npm run build` — production bundle in `dist/`
+- `npm run preview` — serve the build with the `/api` middleware
+- `npm run start` — production Node server (`server/index.js`)
+- `npm run lint` — ESLint across client and server

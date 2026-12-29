@@ -23,5 +23,7 @@ dist-ssr
 *.sln
 *.sw?
 
-#dot env
+# env files — only the documented example is tracked
 .env
+.env.*
+!.env.example

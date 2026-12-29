@@ -1,6 +1,12 @@
 // src/components/ErrorBoundary.jsx
 import React from "react";
+import { LuRefreshCw, LuTriangleAlert } from "react-icons/lu";
 
+/**
+ * Root-level error boundary. Catches render errors in the app tree and offers
+ * two recovery paths: re-render the children ("Try again", useful for transient
+ * errors) or reload the page entirely.
+ */
 export default class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -15,51 +21,53 @@ export default class ErrorBoundary extends React.Component {
     console.error("ErrorBoundary caught:", error, errorInfo);
   }
 
+  /** Clears the error state so the children render again. */
+  resetErrorState = () => {
+    this.setState({ hasError: false, error: null });
+  };
+
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#080b11] flex items-center justify-center p-6">
-          <div aria-hidden="true" className="fixed inset-0 pointer-events-none overflow-hidden">
-            <div className="absolute -top-40 -left-40 w-[500px] h-[500px] rounded-full opacity-[0.05] bg-red-500 blur-3xl" />
-            <div className="absolute -bottom-40 -right-40 w-[600px] h-[600px] rounded-full opacity-[0.04] bg-red-600 blur-3xl" />
-          </div>
+        <div className="flex min-h-screen items-center justify-center bg-canvas p-6 font-sans text-ink">
+          <div className="w-full max-w-md rounded-xl border border-frame bg-card p-8 text-center shadow-card">
+            <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-xl border border-negative/25 bg-negative-soft">
+              <LuTriangleAlert
+                className="h-7 w-7 text-negative"
+                aria-hidden="true"
+              />
+            </div>
 
-          <div className="relative w-full max-w-md">
-            <div className="relative rounded-2xl bg-[#0a0f1a] border border-red-500/20 p-8 shadow-2xl overflow-hidden">
-              <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-red-500/50 to-transparent" />
+            <h1 className="font-display text-xl font-extrabold tracking-tight text-ink">
+              Something went wrong
+            </h1>
+            <p className="mt-2 text-sm leading-relaxed text-muted">
+              The app hit an unexpected error. Reloading usually fixes it.
+            </p>
 
-              <div className="flex items-center justify-center w-14 h-14 mx-auto mb-6 rounded-2xl bg-red-500/10 border border-red-500/20">
-                <svg className="w-7 h-7 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5"
-                    d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-                </svg>
+            {this.state.error?.message && (
+              <div className="mt-4 rounded-lg border border-negative/25 bg-negative-soft px-4 py-3 text-left">
+                <p className="break-words font-mono text-xs leading-relaxed text-negative">
+                  {this.state.error.message}
+                </p>
               </div>
+            )}
 
-              <h1 className="font-mono text-xl font-bold text-red-400 text-center mb-3 tracking-tight">
-                Application Error
-              </h1>
-              <p className="font-mono text-sm text-slate-500 text-center leading-relaxed">
-                Something went wrong and the app could not recover.
-              </p>
-
-              {this.state.error?.message && (
-                <div className="mt-4 px-4 py-3 rounded-xl bg-red-950/40 border border-red-500/15">
-                  <p className="font-mono text-xs text-red-400/80 leading-relaxed break-words">
-                    {this.state.error.message}
-                  </p>
-                </div>
-              )}
-
+            <div className="mt-6 flex gap-2.5">
               <button
-                onClick={() => window.location.reload()}
-                className="mt-6 w-full py-3 rounded-xl font-mono text-sm font-bold text-white
-                           bg-gradient-to-br from-red-600 to-red-500
-                           hover:from-red-500 hover:to-red-400
-                           shadow-lg shadow-red-500/20 hover:shadow-red-500/30
-                           hover:-translate-y-px active:scale-[0.98]
-                           transition-all duration-200"
+                type="button"
+                onClick={this.resetErrorState}
+                className="flex-1 rounded-lg border border-frame bg-card py-3 text-sm font-bold text-ink transition-colors hover:bg-inset"
               >
-                Reload Page
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-brand py-3 text-sm font-bold text-white transition-colors hover:bg-brand-strong"
+              >
+                <LuRefreshCw className="h-4 w-4" aria-hidden="true" />
+                Reload page
               </button>
             </div>
           </div>

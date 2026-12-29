@@ -1,344 +1,371 @@
 // src/components/TokenInfo.jsx
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useAccount, useWalletClient } from "wagmi";
+import { base } from "wagmi/chains";
+import {
+  LuArrowDown,
+  LuCheck,
+  LuChartLine,
+  LuCopy,
+  LuExternalLink,
+  LuInfo,
+  LuShieldCheck,
+  LuTriangleAlert,
+  LuWallet,
+} from "react-icons/lu";
+import TokenAvatar from "./TokenAvatar";
+import { CHAIN, explorer } from "../config/chain";
+import { getListedToken } from "../config/tokens";
+import {
+  formatCompactCount,
+  formatCompactUsd,
+  formatPercentChange,
+  formatUsdPrice,
+  getChangeTextClass,
+} from "../lib/format";
 
-// Formatters 
-
-const format = (num) => {
-  if (!num || isNaN(num)) return "0";
-  if (num >= 1_000_000_000) return (num / 1_000_000_000).toFixed(2) + "B";
-  if (num >= 1_000_000)     return (num / 1_000_000).toFixed(2) + "M";
-  if (num >= 1_000)         return (num / 1_000).toFixed(2) + "K";
-  return Number(num).toFixed(4);
-};
-
-const percentColor = (v) => (v >= 0 ? "text-emerald-400" : "text-red-400");
-const getChangeBg  = (v) =>
-  v > 0 ? "bg-emerald-500/[0.08] border-emerald-500/25"
-  : v < 0 ? "bg-red-500/[0.08] border-red-500/25"
-  : "bg-slate-500/[0.08] border-slate-500/20";
-
-function ChangeArrow({ value, size = 3 }) {
-  if (value === 0) return null;
+/** Loading skeleton mirroring the identity card, change cells and stat grid. */
+export function TokenInfoSkeleton() {
   return (
-    <svg className={`w-${size} h-${size} shrink-0`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-      {value > 0
-        ? <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 10l7-7m0 0l7 7m-7-7v18" />
-        : <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M19 14l-7 7m0 0l-7-7m7 7V3" />
-      }
-    </svg>
-  );
-}
+    <div
+      className="animate-pulse space-y-3"
+      role="status"
+      aria-label="Loading token data"
+    >
+      <div className="rounded-xl border border-frame bg-card p-5 shadow-card">
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="h-14 w-14 rounded-full bg-line" />
+            <div className="space-y-2">
+              <div className="h-4 w-32 rounded bg-line" />
+              <div className="h-3 w-20 rounded bg-inset" />
+            </div>
+          </div>
+          <div className="space-y-2">
+            <div className="ml-auto h-6 w-24 rounded bg-line" />
+            <div className="ml-auto h-3 w-16 rounded bg-inset" />
+          </div>
+        </div>
+        <div className="mt-4 h-10 rounded-lg bg-inset" />
+      </div>
 
-// Inline SVG fallback when token logo fails to load
-function TokenLogoFallback({ symbol }) {
-  const initials = (symbol || "?").slice(0, 2).toUpperCase();
-  return (
-    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-cyan-600 to-blue-600 text-white font-mono font-bold text-xl select-none">
-      {initials}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, index) => (
+          <div
+            key={index}
+            className="h-[58px] rounded-lg border border-line bg-card"
+          />
+        ))}
+      </div>
+
+      <div className="rounded-xl border border-frame bg-card p-5 shadow-card">
+        <div className="h-3 w-24 rounded bg-line" />
+        <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          {Array.from({ length: 4 }).map((_, index) => (
+            <div key={index} className="h-16 rounded-lg bg-inset" />
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
 
-//Main component
+/** Small labeled cell used by the stat and price-change grids. */
+function StatCell({ label, value, valueClassName = "text-ink" }) {
+  return (
+    <div className="rounded-lg border border-line bg-inset px-3.5 py-3">
+      <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
+        {label}
+      </p>
+      <p
+        className={`mt-1.5 truncate font-mono text-sm font-semibold tabular-nums ${valueClassName}`}
+      >
+        {value}
+      </p>
+    </div>
+  );
+}
 
-export default function TokenInfo({ tokenData }) {
-  const [imgError, setImgError] = useState(false);
-  const [copied,   setCopied]   = useState(false);
+/**
+ * Market data card for the currently looked-up token: identity + price with
+ * curated verification status, 5m/1h/6h/24h changes, supply/liquidity stats,
+ * and shortcuts to BaseScan, DexScreener, and the wallet's explicit
+ * "watch asset" prompt.
+ *
+ * Missing values (e.g. change intervals when only the DexScreener fallback is
+ * available) render as "—" instead of a fabricated zero.
+ */
+export default function TokenInfo({ token }) {
+  const [isAddressCopied, setIsAddressCopied] = useState(false);
+  const [isTokenAdded, setIsTokenAdded] = useState(false);
+  const copyResetTimerRef = useRef(null);
 
-  if (!tokenData) return null;
+  const { isConnected, chain } = useAccount();
+  const { data: walletClient } = useWalletClient({ chainId: base.id });
 
-  const logoUrl = !imgError && (tokenData.logo || tokenData.dexLogo)
-    ? (tokenData.logo || tokenData.dexLogo)
-    : null;
+  // Clear the copy-state timer if the card unmounts before it fires.
+  useEffect(() => () => clearTimeout(copyResetTimerRef.current), []);
 
-  const copyAddress = () => {
-    navigator.clipboard.writeText(tokenData.address);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  if (!token) return null;
+
+  const listedToken = getListedToken(token.address);
+  const isVerified = Boolean(listedToken?.verified);
+  const logoUrl = token.logo || token.dexLogo || null;
+  const canAddTokenToWallet =
+    isConnected && chain?.id === base.id && Boolean(walletClient);
+
+  /** Copies the token contract address and briefly shows the checkmark. */
+  const copyContractAddress = async () => {
+    try {
+      await navigator.clipboard.writeText(token.address);
+      setIsAddressCopied(true);
+      clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = setTimeout(
+        () => setIsAddressCopied(false),
+        2000,
+      );
+    } catch {
+      // Clipboard unavailable — users can still copy the address manually.
+    }
   };
 
-  const priceFormatted = Number(tokenData.priceUsd).toFixed(
-    tokenData.priceUsd < 0.01 ? 8 : tokenData.priceUsd < 1 ? 6 : 2
-  );
+  /** Asks the connected wallet to track this token via EIP-747 watchAsset. */
+  const addTokenToWallet = async () => {
+    if (!canAddTokenToWallet) return;
+    try {
+      await walletClient.watchAsset({
+        type: "ERC20",
+        options: {
+          address: token.address,
+          symbol: (token.symbol || "TOKEN").slice(0, 11),
+          decimals: token.decimals ?? 18,
+          image: logoUrl ?? undefined,
+        },
+      });
+      setIsTokenAdded(true);
+    } catch {
+      // User declined the prompt or the wallet does not support watchAsset.
+    }
+  };
+
+  /** Moves focus down to the stacked swap card for the current token. */
+  const scrollToSwapCard = () => {
+    const target = document.getElementById("swap-card");
+    if (!target) return;
+    const reduceMotion = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    target.scrollIntoView({
+      behavior: reduceMotion ? "auto" : "smooth",
+      block: "start",
+    });
+  };
+
+  const priceChanges = [
+    { label: "5M", value: token.change5m },
+    { label: "1H", value: token.change1h },
+    { label: "6H", value: token.change6h },
+    { label: "24H", value: token.change24h },
+  ];
+
+  const marketStats = [
+    { label: "Market cap", value: formatCompactUsd(token.marketCap) },
+    { label: "FDV", value: formatCompactUsd(token.fdv) },
+    { label: "Liquidity", value: formatCompactUsd(token.liquidityUsd) },
+    { label: "Total supply", value: formatCompactCount(token.totalSupply) },
+  ];
 
   return (
-    <div className="space-y-4">
-
-      {/* Token Header Card */}
-      <div className="relative overflow-hidden bg-[#0a0f1a] border border-white/[0.06] rounded-2xl shadow-xl group transition-all duration-300 hover:border-cyan-500/20 hover:shadow-cyan-500/[0.08]">
-        {/* Accent line top */}
-        <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-cyan-400/30 to-transparent" />
-        {/* Glow */}
-        <div className="absolute -top-10 left-1/2 -translate-x-1/2 w-48 h-20 rounded-full pointer-events-none blur-3xl opacity-0 group-hover:opacity-[0.07] transition-opacity duration-500 bg-cyan-400" />
-
-        <div className="relative p-5 sm:p-6">
-
-          {/* Identity row */}
-          <div className="flex items-start justify-between gap-4 mb-5">
-            <div className="flex items-center gap-3 min-w-0">
-              {/* Logo */}
-              <div className="relative shrink-0">
-                <div className="absolute inset-0 rounded-full bg-gradient-to-br from-cyan-400 to-blue-500 blur-md opacity-40 group-hover:opacity-60 transition-opacity duration-300" />
-                <div className="relative w-14 h-14 sm:w-16 sm:h-16 rounded-full overflow-hidden border-2 border-cyan-500/25 bg-slate-800 ring-4 ring-[#0a0f1a]">
-                  {logoUrl ? (
-                    <img
-                      src={logoUrl}
-                      alt={`${tokenData.name} logo`}
-                      onError={() => setImgError(true)}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <TokenLogoFallback symbol={tokenData.symbol} />
-                  )}
-                </div>
-              </div>
-
-              {/* Name + symbol */}
-              <div className="min-w-0">
-                {/* BUG FIX: was `text-sm md:text-2xl` — skipped sm breakpoint, fixed below */}
-                <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight leading-tight truncate">
-                  {tokenData.name}
-                </h2>
-                <div className="flex items-center gap-2 mt-1 flex-wrap">
-                  <span className="font-mono font-bold text-base text-cyan-400">
-                    {tokenData.symbol}
-                  </span>
-                  <span className="px-2 py-0.5 bg-blue-500/10 border border-blue-500/25 rounded-md font-mono text-[10px] text-blue-400 font-semibold uppercase tracking-widest">
-                    BASE
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Price */}
-            <div className="text-right shrink-0">
-              <div className="font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums">
-                ${priceFormatted}
-              </div>
-              {tokenData.change24h !== undefined && (
-                <div className={`flex items-center justify-end gap-1 mt-1 ${percentColor(tokenData.change24h)}`}>
-                  <ChangeArrow value={tokenData.change24h} size={3} />
-                  <span className="font-mono font-bold text-sm tabular-nums">
-                    {Math.abs(tokenData.change24h).toFixed(2)}%
-                  </span>
-                  <span className="font-mono text-xs text-slate-500">24h</span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Contract address row */}
-          <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05] hover:border-cyan-500/20 transition-all duration-200 group/addr">
-            <svg className="w-3.5 h-3.5 text-slate-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
-                d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-            </svg>
-            <span className="font-mono text-[10px] text-slate-600 uppercase tracking-widest shrink-0">Contract</span>
-            <span className="font-mono text-xs text-cyan-400/80 truncate flex-1">
-              {tokenData.address}
-            </span>
-
-            {/* Copy */}
-            <div className="flex items-center gap-0.5 flex-shrink-0">
-              <button
-                onClick={copyAddress}
-                title="Copy address"
-                className="relative p-1.5 hover:bg-cyan-500/15 rounded-lg transition-all group/copy"
-              >
-                {copied ? (
-                  <>
-                    <svg className="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 13l4 4L19 7" />
-                    </svg>
-                    <span className="absolute -top-8 left-1/2 -translate-x-1/2 px-2 py-1 bg-emerald-600 text-white font-mono text-[10px] rounded-md whitespace-nowrap shadow-lg">
-                      Copied!
-                    </span>
-                  </>
-                ) : (
-                  <svg className="w-3.5 h-3.5 text-slate-500 group-hover/copy:text-cyan-400 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
-                      d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                  </svg>
-                )}
-              </button>
-
-              {/* BaseScan link */}
-              <a
-                href={`https://basescan.org/token/${tokenData.address}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="View on BaseScan"
-                className="p-1.5 hover:bg-cyan-500/15 rounded-lg transition-all group/link"
-              >
-                <svg className="w-3.5 h-3.5 text-slate-500 group-hover/link:text-cyan-400 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                </svg>
-              </a>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Price Change Grid  */}
-      <div className="grid grid-cols-2 gap-3">
-        {[
-          { label: "5M",  value: tokenData.change5m  ?? 0 },
-          { label: "1H",  value: tokenData.change1h  ?? 0 },
-          { label: "6H",  value: tokenData.change6h  ?? 0 },
-          { label: "24H", value: tokenData.change24h ?? 0 },
-        ].map(({ label, value }) => (
-          <div
-            key={label}
-            className={`relative overflow-hidden border rounded-xl p-4 transition-all duration-300 hover:scale-[1.02] ${getChangeBg(value)}`}
-          >
-            {/* Progress bar at bottom */}
-            <div
-              className={`absolute bottom-0 left-0 h-[2px] transition-all duration-500 ${
-                value > 0 ? "bg-emerald-400/40" : value < 0 ? "bg-red-400/40" : "bg-slate-400/20"
-              }`}
-              style={{ width: `${Math.min(Math.abs(value) * 10, 100)}%` }}
+    <div className="animate-fade-up space-y-3">
+      {/* Identity card: logo, name/symbol, verification, price, contract */}
+      <div className="rounded-xl border border-frame bg-card p-5 shadow-card">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <TokenAvatar
+              symbol={token.symbol}
+              logoUrl={logoUrl}
+              tint={listedToken?.tint}
+              className="h-14 w-14"
+              textClassName="text-lg"
             />
 
-            <div className="font-mono text-[10px] text-slate-500 font-semibold uppercase tracking-widest mb-2">
-              {label}
-            </div>
-            <div className={`flex items-center gap-1.5 ${percentColor(value)}`}>
-              <ChangeArrow value={value} size={3} />
-              <span className="font-mono text-xl font-bold tabular-nums">
-                {value > 0 && "+"}{value.toFixed(2)}%
-              </span>
+            <div className="min-w-0">
+              <h2 className="truncate font-display text-xl font-extrabold tracking-tight text-ink">
+                {token.name}
+              </h2>
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <span className="font-mono text-sm font-semibold text-accent">
+                  {token.symbol}
+                </span>
+                <span className="rounded border border-line bg-inset px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider text-muted">
+                  Base
+                </span>
+                {isVerified ? (
+                  <span
+                    title="On Chainiva's curated list — not an audit"
+                    className="inline-flex items-center gap-1 rounded border border-positive/25 bg-positive-soft px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider text-positive"
+                  >
+                    <LuShieldCheck className="h-3 w-3" aria-hidden="true" />
+                    Verified
+                  </span>
+                ) : (
+                  <span
+                    title="Not on Chainiva's curated list"
+                    className="inline-flex items-center gap-1 rounded border border-warning/30 bg-warning-soft px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider text-warning"
+                  >
+                    <LuTriangleAlert className="h-3 w-3" aria-hidden="true" />
+                    Unverified
+                  </span>
+                )}
+              </div>
             </div>
           </div>
+
+          <div className="text-right">
+            <div className="font-mono text-2xl font-bold tracking-tight text-ink tabular-nums sm:text-3xl">
+              {formatUsdPrice(token.priceUsd)}
+            </div>
+            <p className="mt-1 font-mono text-[10px] uppercase tracking-[0.12em] text-muted">
+              Current price
+            </p>
+          </div>
+        </div>
+
+        {/* Contract address with copy and explorer actions */}
+        <div className="mt-4 flex items-center gap-2 rounded-lg border border-line bg-inset px-3 py-2">
+          <span className="hidden shrink-0 font-mono text-[10px] uppercase tracking-wider text-muted xs:inline">
+            Contract
+          </span>
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-xs text-ink-soft"
+            title={token.address}
+          >
+            {token.address}
+          </span>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={copyContractAddress}
+              aria-label={
+                isAddressCopied ? "Address copied" : "Copy contract address"
+              }
+              title={isAddressCopied ? "Copied" : "Copy address"}
+              className="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-card hover:text-ink"
+            >
+              {isAddressCopied ? (
+                <LuCheck
+                  className="h-4 w-4 text-positive"
+                  aria-hidden="true"
+                />
+              ) : (
+                <LuCopy className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+            <a
+              href={explorer.token(token.address)}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="View contract on BaseScan"
+              title="View on BaseScan"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-card hover:text-ink"
+            >
+              <LuExternalLink className="h-4 w-4" aria-hidden="true" />
+            </a>
+          </div>
+        </div>
+        <span className="sr-only" role="status" aria-live="polite">
+          {isAddressCopied ? "Contract address copied to clipboard" : ""}
+        </span>
+      </div>
+
+      {/* Price change percentages across four lookback windows */}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        {priceChanges.map(({ label, value }) => (
+          <StatCell
+            key={label}
+            label={label}
+            value={formatPercentChange(value)}
+            valueClassName={getChangeTextClass(value)}
+          />
         ))}
       </div>
 
-      {/*  Market Data Card */}
-      <div className="bg-[#0a0f1a] border border-white/[0.06] rounded-2xl overflow-hidden transition-all duration-300 hover:border-blue-500/20">
-        {/* Card header */}
-        <div className="px-5 py-4 border-b border-white/[0.04] bg-gradient-to-r from-blue-500/[0.04] to-cyan-500/[0.04]">
-          <h3 className="font-mono text-xs font-bold text-white uppercase tracking-[0.2em] flex items-center gap-2">
-            <svg className="w-4 h-4 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
-                d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-            </svg>
-            Market Data
-          </h3>
-        </div>
-
-        <div className="p-4 space-y-2">
-          {[
-            {
-              icon: "M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z",
-              label: "Market Cap",
-              value: format(tokenData.marketCap),
-              accent: "cyan",
-            },
-            {
-              icon: "M13 7h8m0 0v8m0-8l-8 8-4-4-6 6",
-              label: "Fully Diluted Val.",
-              value: format(tokenData.fdv),
-              accent: "blue",
-            },
-            {
-              icon: "M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z",
-              label: "Liquidity",
-              value: format(tokenData.liquidityUsd),
-              accent: "violet",
-              highlight: true,
-            },
-            {
-              icon: "M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4",
-              label: "Total Supply",
-              value: format(tokenData.totalSupply),
-              accent: "slate",
-            },
-          ].map(({ icon, label, value, accent, highlight }) => {
-            const colorMap = {
-              cyan:   { bg: "bg-cyan-500/[0.08]",   text: "text-cyan-400",   val: "text-cyan-400"   },
-              blue:   { bg: "bg-blue-500/[0.08]",   text: "text-blue-400",   val: "text-white"      },
-              violet: { bg: "bg-violet-500/[0.08]", text: "text-violet-400", val: "text-violet-400" },
-              slate:  { bg: "bg-slate-500/[0.08]",  text: "text-slate-400",  val: "text-white"      },
-            };
-            const c = colorMap[accent] ?? colorMap.slate;
-            return (
-              <div
-                key={label}
-                className={`flex items-center justify-between px-4 py-3 rounded-xl transition-all duration-200 hover:scale-[1.01] ${
-                  highlight
-                    ? "bg-violet-500/[0.07] border border-violet-500/20 hover:bg-violet-500/10"
-                    : "bg-white/[0.02] hover:bg-white/[0.03]"
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <div className={`p-1.5 rounded-lg ${c.bg}`}>
-                    <svg className={`w-4 h-4 ${c.text}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d={icon} />
-                    </svg>
-                  </div>
-                  <span className="font-mono text-xs text-slate-400 tracking-wide">{label}</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  {highlight && <div className="w-1.5 h-1.5 rounded-full bg-violet-400 animate-pulse shrink-0" />}
-                  <span className={`font-mono font-bold tabular-nums ${c.val} ${highlight ? "text-base" : "text-sm"}`}>
-                    ${value}
-                  </span>
-                </div>
-              </div>
-            );
-          })}
+      {/* Market stats */}
+      <div className="rounded-xl border border-frame bg-card p-5 shadow-card">
+        <h3 className="font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-accent">
+          MARKET DATA
+        </h3>
+        <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          {marketStats.map((stat) => (
+            <StatCell
+              key={stat.label}
+              label={stat.label}
+              value={stat.value}
+            />
+          ))}
         </div>
       </div>
 
-      {/* Quick Actions */}
-      <div className="grid grid-cols-2 gap-3">
+      {/* External links and explicit wallet watch-asset action */}
+      <div className="grid grid-cols-3 gap-2.5">
         <a
-          href={`https://basescan.org/token/${tokenData.address}`}
+          href={explorer.token(token.address)}
           target="_blank"
           rel="noopener noreferrer"
-          className="group flex items-center justify-center gap-2 p-4 rounded-xl
-                     bg-white/[0.02] border border-white/[0.06]
-                     hover:bg-cyan-500/10 hover:border-cyan-500/30
-                     transition-all duration-300 hover:scale-[1.02] hover:shadow-lg hover:shadow-cyan-500/10"
+          className="flex items-center justify-center gap-2 rounded-lg border border-frame bg-card px-3 py-3 text-xs font-bold text-ink shadow-card transition-colors hover:bg-inset"
         >
-          <svg className="w-4 h-4 text-slate-500 group-hover:text-cyan-400 transition-colors shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
-              d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-          </svg>
-          <span className="font-mono text-xs font-bold text-slate-400 group-hover:text-cyan-400 transition-colors uppercase tracking-wider">
-            BaseScan
-          </span>
+          <LuExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">BaseScan</span>
         </a>
-
         <a
-          href={`https://dexscreener.com/base/${tokenData.address}`}
+          href={`https://dexscreener.com/${CHAIN.name.toLowerCase()}/${token.address}`}
           target="_blank"
           rel="noopener noreferrer"
-          className="group flex items-center justify-center gap-2 p-4 rounded-xl
-                     bg-white/[0.02] border border-white/[0.06]
-                     hover:bg-blue-500/10 hover:border-blue-500/30
-                     transition-all duration-300 hover:scale-[1.02] hover:shadow-lg hover:shadow-blue-500/10"
+          className="flex items-center justify-center gap-2 rounded-lg border border-frame bg-card px-3 py-3 text-xs font-bold text-ink shadow-card transition-colors hover:bg-inset"
         >
-          <svg className="w-4 h-4 text-slate-500 group-hover:text-blue-400 transition-colors shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
-              d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z" />
-          </svg>
-          <span className="font-mono text-xs font-bold text-slate-400 group-hover:text-blue-400 transition-colors uppercase tracking-wider">
-            Chart
-          </span>
+          <LuChartLine className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">Chart</span>
         </a>
+        <button
+          type="button"
+          onClick={addTokenToWallet}
+          disabled={!canAddTokenToWallet || isTokenAdded}
+          title={
+            isTokenAdded
+              ? "Token added to wallet"
+              : canAddTokenToWallet
+                ? "Add token to wallet"
+                : "Connect a wallet on Base to add this token"
+          }
+          className="flex items-center justify-center gap-2 rounded-lg border border-frame bg-card px-3 py-3 text-xs font-bold text-ink shadow-card transition-colors hover:bg-inset disabled:cursor-not-allowed disabled:border-line disabled:text-muted/70 disabled:shadow-none"
+        >
+          {isTokenAdded ? (
+            <LuCheck
+              className="h-3.5 w-3.5 shrink-0 text-positive"
+              aria-hidden="true"
+            />
+          ) : (
+            <LuWallet className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          )}
+          <span className="truncate">
+            {isTokenAdded ? "Added" : "Add token"}
+          </span>
+        </button>
       </div>
 
-      {/* Data notice */}
-      <div className="flex items-start gap-3 px-4 py-3 bg-blue-500/[0.04] border border-blue-500/15 rounded-xl">
-        <svg className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
-            d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
-        <p className="font-mono text-[11px] text-blue-400/70 leading-relaxed">
-          Prices and metrics from Moralis + DexScreener. May vary across platforms.
+      {/* Verification / data-source disclaimer */}
+      <div className="flex items-start gap-2.5 rounded-lg border border-line bg-inset px-4 py-3">
+        <LuInfo
+          className="mt-0.5 h-4 w-4 shrink-0 text-muted"
+          aria-hidden="true"
+        />
+        <p className="text-[11px] leading-relaxed text-muted">
+          Market data from Moralis and DexScreener and may lag on-chain prices.
+          “Verified” means the token is on Chainiva&apos;s curated directory —
+          not an audit or a safety guarantee. Always verify the contract address
+          before trading.
         </p>
       </div>
-
     </div>
   );
 }

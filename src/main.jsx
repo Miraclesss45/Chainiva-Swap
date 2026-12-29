@@ -1,68 +1,69 @@
 // src/main.jsx
 import React from "react";
 import ReactDOM from "react-dom/client";
-import App from "./App.jsx";
 import ErrorBoundary from "./components/ErrorBoundary.jsx";
+import ConfigError from "./components/ConfigError.jsx";
+import Root from "./Root.jsx";
+import { clientEnv, getMissingClientEnv } from "./config/env";
+import { applyTheme, getInitialTheme } from "./lib/theme";
 import "./index.css";
 
-// Wagmi v2 — correct imports (WagmiConfig was v1, now WagmiProvider)
 import { WagmiProvider, createConfig, http } from "wagmi";
 import { base } from "wagmi/chains";
-
-// React Query
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { getDefaultConfig } from "connectkit";
 
-// ConnectKit v2 — getDefaultConfig wires up connectors, WalletConnect, etc.
-import { ConnectKitProvider, getDefaultConfig } from "connectkit";
-
-// Wagmi / ConnectKit config
-const wagmiConfig = createConfig(
-  getDefaultConfig({
-    chains: [base],
-    transports: {
-      [base.id]: http(
-        `https://base-mainnet.g.alchemy.com/v2/${import.meta.env.VITE_ALCHEMY_KEY}`,
-      ),
-    },
-    walletConnectProjectId: import.meta.env.VITE_WC_PROJECT_ID ?? "",
-    appName: "baseSwap",
-    appDescription: "Swap ERC-20 tokens on Base with real-time pricing",
-    appUrl: typeof window !== "undefined" ? window.location.origin : "",
-  }),
-);
-
-// React Query client
-
+// Shared React Query cache for token lookups, ETH price, quotes, and balances.
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      // Prevent aggressive refetching on window focus – reduces RPC load
       refetchOnWindowFocus: false,
       retry: 1,
     },
   },
 });
 
-// Provider order for wagmi v2 + ConnectKit:
-//   WagmiProvider > QueryClientProvider > ConnectKitProvider > App
+// Apply the saved theme before first paint to avoid a light/dark flash.
+applyTheme(getInitialTheme());
 
-ReactDOM.createRoot(document.getElementById("root")).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      <WagmiProvider config={wagmiConfig}>
-        <QueryClientProvider client={queryClient}>
-          <ConnectKitProvider
-            theme="midnight"
-            options={{
-              hideBalance: false,
-              hideNoWalletCTA: false,
-              walletConnectName: "WalletConnect",
-            }}
-          >
-            <App />
-          </ConnectKitProvider>
-        </QueryClientProvider>
-      </WagmiProvider>
-    </ErrorBoundary>
-  </React.StrictMode>,
-);
+const reactRoot = ReactDOM.createRoot(document.getElementById("root"));
+const missingEnvVariables = getMissingClientEnv();
+
+if (missingEnvVariables.length > 0) {
+  // Render setup instructions instead of a broken app when required public
+  // configuration (RPC key / WalletConnect project id) is absent.
+  reactRoot.render(
+    <React.StrictMode>
+      <ConfigError missingVariables={missingEnvVariables} />
+    </React.StrictMode>,
+  );
+} else {
+  const wagmiConfig = createConfig(
+    getDefaultConfig({
+      chains: [base],
+      transports: {
+        [base.id]: http(
+          `https://base-mainnet.g.alchemy.com/v2/${clientEnv.alchemyKey}`,
+        ),
+      },
+      walletConnectProjectId: clientEnv.walletConnectProjectId,
+      appName: "Chainiva Swap",
+      appDescription: "Look up Base tokens and swap from your wallet",
+      appUrl: window.location.origin,
+    }),
+  );
+
+  // Nesting order (outermost first):
+  // ErrorBoundary -> WagmiProvider -> QueryClientProvider -> Root (ConnectKitProvider + App)
+  reactRoot.render(
+    <React.StrictMode>
+      <ErrorBoundary>
+        <WagmiProvider config={wagmiConfig}>
+          <QueryClientProvider client={queryClient}>
+            <Root />
+          </QueryClientProvider>
+        </WagmiProvider>
+      </ErrorBoundary>
+    </React.StrictMode>,
+  );
+}

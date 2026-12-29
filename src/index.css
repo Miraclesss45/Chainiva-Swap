@@ -1,1 +1,183 @@
- 
+@import "tailwindcss";
+
+/* Design tokens. Light ("cream paper") is the default; `html.dark` overrides
+   the same CSS variables so every Tailwind color utility follows the theme. */
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", sans-serif;
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Surfaces */
+  --color-canvas: #f5f0e6;
+  --color-canvas-deep: #efe9db;
+  --color-card: #ffffff;
+  --color-inset: #f8f4eb;
+  --color-line: #e2dacb;
+  --color-frame: #0b1220;
+  --color-scrim: rgba(11, 18, 32, 0.45);
+
+  /* Text */
+  --color-ink: #0b1220;
+  --color-ink-soft: #3f4a5c;
+  --color-muted: #5b677a;
+  --color-on-ink: #ffffff;
+
+  /* Accents */
+  --color-brand: #2563eb;
+  --color-brand-strong: #1d4ed8;
+  --color-accent: #1d4ed8;
+  --color-positive: #15803d;
+  --color-positive-soft: #e7f6ec;
+  --color-negative: #b91c1c;
+  --color-negative-soft: #fce8e8;
+  --color-warning: #92400e;
+  --color-warning-soft: #fdf3d7;
+
+  --shadow-card: 0 1px 2px rgba(11, 18, 32, 0.05),
+    0 12px 28px -22px rgba(11, 18, 32, 0.35);
+
+  --breakpoint-xs: 420px;
+
+  --animate-fade-up: fade-up 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-fade-in: fade-in 0.22s ease both;
+  --animate-scale-in: scale-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-slide-up: slide-up 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Dark = the same printed-editorial palette after dark: warm charcoal paper
+   instead of blue-black dashboard surfaces, parchment text instead of cool
+   grey, and muted ink/sage/brick/ochre accents instead of neon blues/greens. */
+html.dark {
+  --color-canvas: #13110e;
+  --color-canvas-deep: #0e0c0a;
+  --color-card: #1b1814;
+  --color-inset: #161310;
+  --color-line: #2d2822;
+  --color-frame: #4a4238;
+  --color-scrim: rgba(7, 6, 5, 0.72);
+
+  --color-ink: #ece4d4;
+  --color-ink-soft: #c8bead;
+  --color-muted: #978d7c;
+  --color-on-ink: #1b1814;
+
+  --color-brand: #3d6bc9;
+  --color-brand-strong: #4571cc;
+  --color-accent: #9db6e3;
+  --color-positive: #7fc095;
+  --color-positive-soft: #18251c;
+  --color-negative: #e28b7d;
+  --color-negative-soft: #2b1a17;
+  --color-warning: #d9ae62;
+  --color-warning-soft: #2a2216;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+/* Keyframes backing the --animate-* theme tokens. */
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Base document defaults and shared focus/selection treatment. */
+@layer base {
+  html {
+    color-scheme: light;
+    scroll-behavior: smooth;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply bg-canvas font-sans text-ink antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-brand) 24%, transparent);
+    color: var(--color-ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+
+  button,
+  a,
+  input {
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* Thin scrollbar for scrollable modal content and horizontal strips. */
+@layer utilities {
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--color-muted) 35%, transparent)
+      transparent;
+  }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Respect reduced-motion preference across animations and transitions. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
